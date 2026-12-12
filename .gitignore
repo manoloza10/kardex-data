@@ -1,2 +1,7 @@
 out/
 __pycache__/
+.env
+*.p8
+*.p12
+*.pem
+*.mobileprovision
