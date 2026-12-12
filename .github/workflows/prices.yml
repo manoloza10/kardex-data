@@ -1,0 +1,26 @@
+name: Precios diarios
+on:
+  schedule:
+    - cron: '17 11 * * *'   # 05:17 en Ciudad de México
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: prices
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Precios (TCGdex → TCGplayer/Cardmarket) + tipo de cambio (BCE)
+        run: python3 tools/prices/build_prices.py --out out
+      - name: Publicar en el release "latest" y en uno con fecha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          D=$(date -u +%F)
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Precios: lo más reciente" --notes "Se reemplaza cada día."
+          gh release upload latest out/manifest.json out/prices/latest.json.gz --clobber
+          gh release create "prices-$D" out/prices/latest.json.gz out/manifest.json --title "Precios $D" --notes "Copia del día." || true
