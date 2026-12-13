@@ -1,0 +1,47 @@
+name: Catálogo semanal
+# Sets nuevos de TCGdex → catálogo + huellas del escáner (solo cartas nuevas) → release "catalog-latest".
+# Mac porque las huellas usan el mismo modelo Core ML que la app. Solo publica si el contenido cambió.
+on:
+  schedule:
+    - cron: '41 9 * * 1,4'   # lunes y jueves 03:41 en Ciudad de México
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: catalog
+jobs:
+  catalog:
+    runs-on: macos-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install coremltools numpy pillow
+      - name: Lo publicado antes (firma y huellas, para no recalcular)
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir -p prev out
+          gh release download catalog-latest -D prev -p catalog-manifest.json -p embeddings-intl.sqlite.gz || true
+      - name: Catálogo desde TCGdex
+        run: python3 tools/catalog/build_catalog.py --family intl --langs en,es,pt,fr,de,it --out out/catalog-intl.sqlite --cache "$RUNNER_TEMP/tcgdex"
+      - name: ¿Cambió algo?
+        id: diff
+        run: |
+          NEW=$(python3 tools/catalog/publish.py signature out/catalog-intl.sqlite)
+          OLD=$(python3 -c "import json;print(json.load(open('prev/catalog-manifest.json'))['signature'])" 2>/dev/null || echo none)
+          echo "Firma nueva $NEW, anterior $OLD"
+          [ "$NEW" != "$OLD" ] && echo "changed=1" >> "$GITHUB_OUTPUT" || echo "Sin cambios: no se publica."
+      - name: Huellas solo de las cartas nuevas
+        if: steps.diff.outputs.changed == '1'
+        run: |
+          [ -f prev/embeddings-intl.sqlite.gz ] && gunzip -c prev/embeddings-intl.sqlite.gz > out/embeddings-intl.sqlite
+          cd tools/embed && CATALOG=../../out/catalog-intl.sqlite EMBEDDINGS=../../out/embeddings-intl.sqlite python3 build_embeddings.py
+      - name: Publicar
+        if: steps.diff.outputs.changed == '1'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gzip -9 -k out/catalog-intl.sqlite out/embeddings-intl.sqlite
+          python3 tools/catalog/publish.py manifest out/catalog-intl.sqlite out/embeddings-intl.sqlite.gz out/catalog-intl.sqlite.gz out/catalog-manifest.json
+          gh release view catalog-latest >/dev/null 2>&1 || gh release create catalog-latest --title "Catálogo: lo más reciente" --notes "Se reemplaza cuando TCGdex agrega cartas."
+          gh release upload catalog-latest out/catalog-intl.sqlite.gz out/embeddings-intl.sqlite.gz --clobber
+          gh release upload catalog-latest out/catalog-manifest.json --clobber

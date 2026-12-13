@@ -62,6 +62,33 @@ def variants_of(card):
     return ','.join(out or ['normal'])
 
 
+def reprint_key(name):
+    """'Metagross δ' = 'Metagross', 'Rayquaza-EX' = 'Rayquaza EX': la reedición a veces se escribe distinto."""
+    for ch in 'δ☆★-':
+        name = name.replace(ch, ' ')
+    return ' '.join(name.lower().split())
+
+
+def link_reprints(db):
+    """Classic Collection (sets *-c y cel25c*): reedición con el dibujo y el número de una carta vieja.
+    Se enlaza con la original de mismo nombre e ilustrador (la más antigua) y, si TCGdex no tiene foto, usa la de la original."""
+    is_classic = lambda set_id: set_id.endswith('-c') or 'cel25c' in set_id
+    rows = db.execute("""select c.id, c.set_id, json_extract(c.names,'$.en'), c.illustrator, c.image
+        from cards c join sets s on s.id = c.set_id where c.illustrator is not null order by s.release_date""").fetchall()
+    is_promo = lambda set_id: set_id.split(':', 1)[-1].endswith('p')   # bwp, smp, swshp…: el mismo dibujo sale también en un set normal
+    originals = {}
+    for cid, set_id, name, ill, img in sorted(rows, key=lambda r: is_promo(r[1])):   # estable: set normal y luego la más antigua
+        if name and img and not is_classic(set_id):
+            originals.setdefault((reprint_key(name), ill), (cid, img))
+    links = []
+    for cid, set_id, name, ill, img in rows:
+        if name and is_classic(set_id) and (orig := originals.get((reprint_key(name), ill))):
+            links.append((orig[0], orig[1], cid))
+    db.executemany("update cards set reprint_of = ?, image = coalesce(image, ?) where id = ?", links)
+    db.commit()
+    return len(links)
+
+
 def build(family, langs, out, only_sets, fetcher):
     primary = PRIMARY[family]
     if primary not in langs:
@@ -112,6 +139,7 @@ def build(family, langs, out, only_sets, fetcher):
         db.commit()
         print(f'[{i}/{len(sets)}] {s["id"]}: total {n_cards}', file=sys.stderr, flush=True)
 
+    print(f'reediciones enlazadas: {link_reprints(db)}', file=sys.stderr)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
     db.executemany('insert into meta values (?,?)', [
         ('schema_version', '1'), ('catalog_version', now[:10].replace('-', '')), ('built_at', now),
